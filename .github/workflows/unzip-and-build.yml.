@@ -1,0 +1,70 @@
+name: Unzip and Build EXE
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "*.zip"
+
+permissions:
+  contents: write
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract zip files and commit
+        run: |
+          shopt -s nullglob
+          for f in *.zip; do
+            unzip -o "$f" -x ".github/*" ".git/*" "*/.github/*"
+            rm "$f"
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || { git commit -m "Auto unzip"; git push; }
+
+  build:
+    needs: unzip
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Detect project and build
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = "Stop"
+          Get-ChildItem -Recurse -File | Where-Object FullName -notmatch '\\\.git\\' | Resolve-Path -Relative
+
+          function First($names) {
+            Get-ChildItem -Recurse -File -Include $names |
+              Sort-Object { $_.FullName.Split('\').Count } | Select-Object -First 1
+          }
+
+          $net = First @("*.csproj")
+          $py  = First @("main.py", "app.py", "run.py")
+          $out = "$PWD\exe"
+
+          if ($net) {
+            dotnet publish $net.FullName -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -o $out
+          } elseif ($py) {
+            Set-Location $py.DirectoryName
+            pip install pyinstaller
+            if (Test-Path requirements.txt) { pip install -r requirements.txt }
+            pyinstaller --onefile --noconsole --name APQR --distpath $out $py.Name
+          } else {
+            throw "No .csproj, main.py, app.py or run.py found. See the file list above."
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: APQR-windows
+          path: exe/
+          if-no-files-found: error
