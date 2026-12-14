@@ -1,0 +1,68 @@
+name: Unzip and Build EXE (Windows 7)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "*.zip"
+      - "stability-program/**"
+
+permissions:
+  contents: write
+
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract zip files and commit
+        run: |
+          shopt -s nullglob
+          for f in *.zip; do
+            unzip -o "$f" -x ".github/*" ".git/*" "*/.github/*"
+            rm "$f"
+          done
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet || { git commit -m "Auto unzip"; git push; }
+
+  build-win7:
+    needs: unzip
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: stability-program
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.8.10"      # last official Python for Windows 7
+          architecture: "x86"           # 32-bit runs on 32 and 64-bit Windows 7
+
+      - name: Install Windows 7 compatible packages
+        run: pip install PySide2==5.15.2.1 python-docx==1.1.2 pyinstaller==5.13.2
+
+      - name: Convert code from PySide6 to PySide2 (build copy only)
+        shell: python
+        run: |
+          import pathlib, py_compile
+          for f in pathlib.Path(".").glob("*.py"):
+              s = f.read_text(encoding="utf-8")
+              s = s.replace("PySide6", "PySide2")
+              s = s.replace("app.exec()", "app.exec_()")
+              s = s.replace("lambda _, ", "lambda _=False, ")
+              f.write_text(s, encoding="utf-8")
+              py_compile.compile(str(f), doraise=True)
+
+      - name: Build EXE
+        run: pyinstaller --onefile --noconsole --collect-data docx --name StabilityManager-Win7 main.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StabilityManager-Win7
+          path: stability-program/dist/StabilityManager-Win7.exe
+          if-no-files-found: error
